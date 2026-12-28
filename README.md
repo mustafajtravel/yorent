@@ -79,3 +79,4 @@ Open http://localhost:3000 and sign in using the administrator user created in S
 ## Security note
 
 Use a strong administrator password and keep the Supabase service-role key private. Never add a service-role key to a `NEXT_PUBLIC_` environment variable or browser code. The initial access policy gives every authenticated user in this Supabase project the same access, so use this project only for authorized YoRent staff until role-based access is implemented.
+YoRent Manager - Initial deployment setup
