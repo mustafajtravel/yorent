@@ -1,0 +1,218 @@
+'use client';
+
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Activity, ArrowDownRight, ArrowUpRight, BadgeEuro, CalendarDays, CarFront,
+  Check, ChevronDown, CircleHelp, ClipboardList, CreditCard, LayoutDashboard,
+  LogOut, Menu, Plus, Receipt, Search, Settings, Users, Wallet, Wrench, X,
+} from 'lucide-react';
+import { isSupabaseConfigured, supabase } from '../lib/supabase';
+
+const money = (value) => new Intl.NumberFormat('sq-AL', { style: 'currency', currency: 'EUR', maximumFractionDigits: 2 }).format(Number(value || 0));
+const dateLabel = (value) => value ? new Date(`${value}T00:00:00`).toLocaleDateString('sq-AL') : '—';
+const today = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
+const nav = [
+  { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { id: 'vehicles', label: 'Makinat', icon: CarFront },
+  { id: 'bookings', label: 'Rezervimet', icon: CalendarDays },
+  { id: 'customers', label: 'Klientët', icon: Users },
+  { id: 'payments', label: 'Pagesat', icon: CreditCard },
+  { id: 'expenses', label: 'Shpenzimet', icon: Receipt },
+];
+const emptyForm = { vehicle_id: '', customer_id: '', pickup_date: today(), return_date: '', total_price: '', status: 'reserved', notes: '' };
+
+export default function Home() {
+  const [session, setSession] = useState(null);
+  const [booting, setBooting] = useState(true);
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [loginError, setLoginError] = useState('');
+  const [active, setActive] = useState('dashboard');
+  const [data, setData] = useState({ vehicles: [], customers: [], bookings: [], expenses: [], payments: [] });
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [search, setSearch] = useState('');
+  const [modal, setModal] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [vehicleForm, setVehicleForm] = useState({ brand: '', model: '', year: '', plate: '', daily_rate: '', status: 'active' });
+  const [customerForm, setCustomerForm] = useState({ full_name: '', phone: '', email: '' });
+  const [bookingForm, setBookingForm] = useState(emptyForm);
+  const [expenseForm, setExpenseForm] = useState({ vehicle_id: '', category: 'Servis', description: '', amount: '', expense_date: today() });
+  const [paymentForm, setPaymentForm] = useState({ booking_id: '', amount: '', payment_method: 'Cash', payment_date: today(), notes: '' });
+
+  const loadData = useCallback(async () => {
+    if (!supabase) return;
+    setLoading(true); setError('');
+    const tables = ['vehicles', 'customers', 'bookings', 'expenses', 'payments'];
+    const results = await Promise.all(tables.map((table) => supabase.from(table).select('*').order('created_at', { ascending: false }).limit(500)));
+    const failed = results.find((r) => r.error);
+    if (failed) setError(failed.error.message);
+    else setData(Object.fromEntries(tables.map((table, i) => [table, results[i].data || []])));
+    setLoading(false);
+  }, []);
+
+  useEffect(() => {
+    if (!supabase) { setBooting(false); return; }
+    supabase.auth.getSession().then(({ data: { session: current } }) => { setSession(current); setBooting(false); });
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, current) => setSession(current));
+    return () => listener.subscription.unsubscribe();
+  }, []);
+
+  useEffect(() => { if (session) loadData(); }, [session, loadData]);
+
+  const totals = useMemo(() => {
+    const income = data.payments.reduce((s, p) => s + Number(p.amount || 0), 0);
+    const expenses = data.expenses.reduce((s, e) => s + Number(e.amount || 0), 0);
+    const activeBookings = data.bookings.filter((b) => ['reserved', 'active'].includes(b.status));
+    const occupiedIds = new Set(activeBookings.map((b) => b.vehicle_id));
+    return { income, expenses, profit: income - expenses, activeBookings: activeBookings.length, occupied: occupiedIds.size, available: data.vehicles.filter((v) => v.status === 'active').length - occupiedIds.size };
+  }, [data]);
+
+  const filtered = useMemo(() => {
+    const q = search.toLowerCase().trim();
+    if (!q) return null;
+    return q;
+  }, [search]);
+
+  async function signIn(e) {
+    e.preventDefault(); setLoginError('');
+    const { error: err } = await supabase.auth.signInWithPassword({ email, password });
+    if (err) setLoginError(err.message);
+  }
+  async function signOut() { await supabase.auth.signOut(); setSession(null); }
+  function flash(message) { setNotice(message); setTimeout(() => setNotice(''), 3200); }
+  function openModal(name) { setModal(name); setError(''); }
+  function closeModal() { setModal(''); }
+
+  async function saveVehicle(e) {
+    e.preventDefault(); setSaving(true); setError('');
+    const payload = { ...vehicleForm, year: vehicleForm.year ? Number(vehicleForm.year) : null, daily_rate: Number(vehicleForm.daily_rate) };
+    const { error: err } = await supabase.from('vehicles').insert(payload);
+    setSaving(false);
+    if (err) { setError(err.message); return; }
+    setVehicleForm({ brand: '', model: '', year: '', plate: '', daily_rate: '', status: 'active' }); closeModal(); await loadData(); flash('Makina u regjistrua me sukses.');
+  }
+  async function saveCustomer(e) {
+    e.preventDefault(); setSaving(true); setError('');
+    const { error: err } = await supabase.from('customers').insert(customerForm);
+    setSaving(false);
+    if (err) { setError(err.message); return; }
+    setCustomerForm({ full_name: '', phone: '', email: '' }); closeModal(); await loadData(); flash('Klienti u shtua me sukses.');
+  }
+  async function saveBooking(e) {
+    e.preventDefault(); setSaving(true); setError('');
+    const payload = { ...bookingForm, total_price: Number(bookingForm.total_price), pickup_date: bookingForm.pickup_date, return_date: bookingForm.return_date };
+    const { error: err } = await supabase.from('bookings').insert(payload);
+    setSaving(false);
+    if (err) { setError(err.message.includes('bookings_vehicle_dates_no_overlap') || err.code === '23P01' ? 'Kjo makinë është e rezervuar në këtë periudhë.' : err.message); return; }
+    setBookingForm(emptyForm); closeModal(); await loadData(); flash('Rezervimi u krijua me sukses.');
+  }
+  async function saveExpense(e) {
+    e.preventDefault(); setSaving(true); setError('');
+    const payload = { ...expenseForm, amount: Number(expenseForm.amount), vehicle_id: expenseForm.vehicle_id || null };
+    const { error: err } = await supabase.from('expenses').insert(payload);
+    setSaving(false);
+    if (err) { setError(err.message); return; }
+    setExpenseForm({ vehicle_id: '', category: 'Servis', description: '', amount: '', expense_date: today() }); closeModal(); await loadData(); flash('Shpenzimi u regjistrua.');
+  }
+  async function savePayment(e) {
+    e.preventDefault(); setSaving(true); setError('');
+    const { error: err } = await supabase.from('payments').insert({ ...paymentForm, amount: Number(paymentForm.amount) });
+    setSaving(false);
+    if (err) { setError(err.message); return; }
+    setPaymentForm({ booking_id: '', amount: '', payment_method: 'Cash', payment_date: today(), notes: '' }); closeModal(); await loadData(); flash('Pagesa u regjistrua.');
+  }
+  async function setBookingStatus(id, status) {
+    const { error: err } = await supabase.from('bookings').update({ status }).eq('id', id);
+    if (err) { setError(err.message); return; }
+    await loadData(); flash('Statusi i rezervimit u përditësua.');
+  }
+  async function setVehicleStatus(id, status) {
+    const { error: err } = await supabase.from('vehicles').update({ status }).eq('id', id);
+    if (err) { setError(err.message); return; }
+    await loadData(); flash('Statusi i makinës u përditësua.');
+  }
+
+  if (booting) return <main className="center-screen"><div className="loader"/>Po ngarkohet YoRent...</main>;
+  if (!isSupabaseConfigured) return <SetupScreen />;
+  if (!session) return <LoginScreen email={email} setEmail={setEmail} password={password} setPassword={setPassword} onSubmit={signIn} error={loginError} />;
+
+  const activeNav = nav.find((n) => n.id === active) || nav[0];
+  const actionLabel = ({ vehicles: 'Shto makinë', bookings: 'Rezervim i ri', customers: 'Shto klient', payments: 'Regjistro pagesë', expenses: 'Shto shpenzim' })[active] || 'Veprim i ri';
+  const openAction = () => openModal(({ vehicles: 'vehicle', bookings: 'booking', customers: 'customer', payments: 'payment', expenses: 'expense' })[active] || 'booking');
+
+  return (
+    <main className="app-shell">
+      <aside className="sidebar">
+        <div className="brand"><div className="brand-mark"><CarFront size={22}/></div><div><strong>YoRent</strong><span>MANAGER</span></div></div>
+        <div className="workspace-label">WORKSPACE</div>
+        <nav>{nav.map((item) => <button key={item.id} className={`nav-item ${active === item.id ? 'selected' : ''}`} onClick={() => { setActive(item.id); setSearch(''); }}><item.icon size={18}/><span>{item.label}</span>{item.id === 'bookings' && totals.activeBookings > 0 && <small>{totals.activeBookings}</small>}</button>)}</nav>
+        <div className="sidebar-bottom"><div className="profile"><div className="avatar">{(session.user.email || 'Y').slice(0,1).toUpperCase()}</div><div className="profile-info"><strong>Administratori</strong><span>{session.user.email}</span></div><button className="icon-btn" title="Dil" onClick={signOut}><LogOut size={17}/></button></div></div>
+      </aside>
+      <section className="main-area">
+        <header className="topbar"><div className="breadcrumb"><span>YoRent</span><span className="slash">/</span><strong>{activeNav.label}</strong></div><div className="top-actions"><span className="today-pill"><CalendarDays size={15}/>{new Date().toLocaleDateString('sq-AL', { day: '2-digit', month: 'short', year: 'numeric' })}</span><button className="icon-btn help-btn" title="Ndihmë"><CircleHelp size={18}/></button></div></header>
+        <div className="page-content">
+          <div className="page-heading"><div><div className="eyebrow">PËRMBLEDHJE E BIZNESIT</div><h1>{activeNav.label}</h1><p>Menaxho flotën, rezervimet dhe financat e YoRent në një vend.</p></div>{active !== 'dashboard' && <button className="primary-btn" onClick={openAction}><Plus size={17}/>{actionLabel}</button>}</div>
+          {error && <div className="alert error-alert"><span>{error}</span><button onClick={() => setError('')}><X size={16}/></button></div>}
+          {notice && <div className="toast"><Check size={17}/>{notice}</div>}
+          {loading && <div className="loading-line">Duke rifreskuar të dhënat...</div>}
+          {active === 'dashboard' && <Dashboard data={data} totals={totals} setActive={setActive} />}
+          {active === 'vehicles' && <Vehicles data={data} search={search} setSearch={setSearch} onStatus={setVehicleStatus} />}
+          {active === 'bookings' && <Bookings data={data} search={search} setSearch={setSearch} onStatus={setBookingStatus} />}
+          {active === 'customers' && <Customers data={data} search={search} setSearch={setSearch} />}
+          {active === 'payments' && <Payments data={data} search={search} setSearch={setSearch} />}
+          {active === 'expenses' && <Expenses data={data} search={search} setSearch={setSearch} />}
+          <footer className="footer">YoRent Manager <span>•</span> Panel administrimi <span>•</span> {new Date().getFullYear()}</footer>
+        </div>
+      </section>
+      {modal && <Modal title={{ vehicle: 'Regjistro makinë', booking: 'Krijo rezervim', customer: 'Regjistro klient', payment: 'Regjistro pagesë', expense: 'Regjistro shpenzim' }[modal]} onClose={closeModal}>
+        {modal === 'vehicle' && <form onSubmit={saveVehicle} className="form-grid"><Field label="Marka" required><input value={vehicleForm.brand} onChange={e => setVehicleForm({ ...vehicleForm, brand: e.target.value })} placeholder="Volkswagen" required/></Field><Field label="Modeli" required><input value={vehicleForm.model} onChange={e => setVehicleForm({ ...vehicleForm, model: e.target.value })} placeholder="Passat" required/></Field><Field label="Viti"><input type="number" value={vehicleForm.year} onChange={e => setVehicleForm({ ...vehicleForm, year: e.target.value })} placeholder="2018"/></Field><Field label="Targa" required><input value={vehicleForm.plate} onChange={e => setVehicleForm({ ...vehicleForm, plate: e.target.value.toUpperCase() })} placeholder="AB 123 CD" required/></Field><Field label="Çmimi ditor (€)" required><input type="number" min="0" step="0.01" value={vehicleForm.daily_rate} onChange={e => setVehicleForm({ ...vehicleForm, daily_rate: e.target.value })} required/></Field><Field label="Statusi"><select value={vehicleForm.status} onChange={e => setVehicleForm({ ...vehicleForm, status: e.target.value })}><option value="active">Aktive</option><option value="maintenance">Në servis</option><option value="inactive">Joaktive</option></select></Field><FormError error={error}/><FormActions onCancel={closeModal} saving={saving}/></form>}
+        {modal === 'customer' && <form onSubmit={saveCustomer} className="form-grid"><Field label="Emri dhe mbiemri" required><input value={customerForm.full_name} onChange={e => setCustomerForm({ ...customerForm, full_name: e.target.value })} required placeholder="Emri i klientit"/></Field><Field label="Telefoni" required><input value={customerForm.phone} onChange={e => setCustomerForm({ ...customerForm, phone: e.target.value })} required placeholder="+355..."/></Field><Field label="Email"><input type="email" value={customerForm.email} onChange={e => setCustomerForm({ ...customerForm, email: e.target.value })} placeholder="email@example.com"/></Field><FormError error={error}/><FormActions onCancel={closeModal} saving={saving}/></form>}
+        {modal === 'booking' && <form onSubmit={saveBooking} className="form-grid"><Field label="Makina" required><select value={bookingForm.vehicle_id} onChange={e => { const v = data.vehicles.find(x => x.id === e.target.value); setBookingForm({ ...bookingForm, vehicle_id: e.target.value, total_price: v && bookingForm.pickup_date && bookingForm.return_date ? String(Math.max(0, Math.round((new Date(bookingForm.return_date)-new Date(bookingForm.pickup_date))/86400000)) * Number(v.daily_rate)) : bookingForm.total_price }); }} required><option value="">Zgjidh makinën</option>{data.vehicles.filter(v => v.status === 'active').map(v => <option key={v.id} value={v.id}>{v.brand} {v.model} · {v.plate} ({money(v.daily_rate)}/ditë)</option>)}</select></Field><Field label="Klienti" required><select value={bookingForm.customer_id} onChange={e => setBookingForm({ ...bookingForm, customer_id: e.target.value })} required><option value="">Zgjidh klientin</option>{data.customers.map(c => <option key={c.id} value={c.id}>{c.full_name} · {c.phone}</option>)}</select></Field><Field label="Data e marrjes" required><input type="date" value={bookingForm.pickup_date} onChange={e => setBookingForm({ ...bookingForm, pickup_date: e.target.value })} required/></Field><Field label="Data e kthimit" required><input type="date" min={bookingForm.pickup_date} value={bookingForm.return_date} onChange={e => { const v = data.vehicles.find(x => x.id === bookingForm.vehicle_id); const days = Math.max(0, Math.round((new Date(e.target.value)-new Date(bookingForm.pickup_date))/86400000)); setBookingForm({ ...bookingForm, return_date: e.target.value, total_price: v ? String(days * Number(v.daily_rate)) : bookingForm.total_price }); }} required/></Field><Field label="Çmimi total (€)" required><input type="number" min="0" step="0.01" value={bookingForm.total_price} onChange={e => setBookingForm({ ...bookingForm, total_price: e.target.value })} required/></Field><Field label="Statusi"><select value={bookingForm.status} onChange={e => setBookingForm({ ...bookingForm, status: e.target.value })}><option value="reserved">E rezervuar</option><option value="active">Në përdorim</option><option value="completed">Përfunduar</option></select></Field><div className="field full-field"><label>Shënime</label><textarea rows="2" value={bookingForm.notes} onChange={e => setBookingForm({ ...bookingForm, notes: e.target.value })} placeholder="Shënime për rezervimin..."/></div><FormError error={error}/><FormActions onCancel={closeModal} saving={saving}/></form>}
+        {modal === 'expense' && <form onSubmit={saveExpense} className="form-grid"><Field label="Kategoria" required><select value={expenseForm.category} onChange={e => setExpenseForm({ ...expenseForm, category: e.target.value })}>{['Servis','Karburant','Siguracion','Taksa','Goma','Larje','Riparim','Tjetër'].map(v => <option key={v}>{v}</option>)}</select></Field><Field label="Makina (opsionale)"><select value={expenseForm.vehicle_id} onChange={e => setExpenseForm({ ...expenseForm, vehicle_id: e.target.value })}><option value="">Pa makinë specifike</option>{data.vehicles.map(v => <option key={v.id} value={v.id}>{v.brand} {v.model} · {v.plate}</option>)}</select></Field><Field label="Shuma (€)" required><input type="number" min="0.01" step="0.01" value={expenseForm.amount} onChange={e => setExpenseForm({ ...expenseForm, amount: e.target.value })} required/></Field><Field label="Data" required><input type="date" value={expenseForm.expense_date} onChange={e => setExpenseForm({ ...expenseForm, expense_date: e.target.value })} required/></Field><div className="field full-field"><label>Përshkrimi</label><textarea rows="2" value={expenseForm.description} onChange={e => setExpenseForm({ ...expenseForm, description: e.target.value })} placeholder="Detaje për shpenzimin..."/></div><FormError error={error}/><FormActions onCancel={closeModal} saving={saving}/></form>}
+        {modal === 'payment' && <form onSubmit={savePayment} className="form-grid"><Field label="Rezervimi" required><select value={paymentForm.booking_id} onChange={e => setPaymentForm({ ...paymentForm, booking_id: e.target.value })} required><option value="">Zgjidh rezervimin</option>{data.bookings.filter(b => b.status !== 'cancelled').map(b => <option key={b.id} value={b.id}>{customerName(data, b.customer_id)} · {vehicleName(data, b.vehicle_id)} · {dateLabel(b.pickup_date)}</option>)}</select></Field><Field label="Shuma (€)" required><input type="number" min="0.01" step="0.01" value={paymentForm.amount} onChange={e => setPaymentForm({ ...paymentForm, amount: e.target.value })} required/></Field><Field label="Mënyra e pagesës"><select value={paymentForm.payment_method} onChange={e => setPaymentForm({ ...paymentForm, payment_method: e.target.value })}><option>Cash</option><option>Bankë</option><option>Kartë</option><option>Tjetër</option></select></Field><Field label="Data" required><input type="date" value={paymentForm.payment_date} onChange={e => setPaymentForm({ ...paymentForm, payment_date: e.target.value })} required/></Field><div className="field full-field"><label>Shënime</label><input value={paymentForm.notes} onChange={e => setPaymentForm({ ...paymentForm, notes: e.target.value })} placeholder="P.sh. parapagim, pagesë finale..."/></div><FormError error={error}/><FormActions onCancel={closeModal} saving={saving}/></form>}
+      </Modal>}
+    </main>
+  );
+}
+
+function LoginScreen({ email, setEmail, password, setPassword, onSubmit, error }) {
+  return <main className="login-wrap"><div className="login-card"><div className="login-brand"><div className="brand-mark large"><CarFront size={27}/></div><div><strong>YoRent</strong><span>MANAGER</span></div></div><div className="login-title"><h1>Mirë se u ktheve</h1><p>Hyr në panelin e menaxhimit të flotës.</p></div><form onSubmit={onSubmit} className="login-form"><Field label="Email"><input type="email" autoComplete="username" value={email} onChange={e => setEmail(e.target.value)} required placeholder="admin@yorent.al"/></Field><Field label="Fjalëkalimi"><input type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} required placeholder="••••••••"/></Field>{error && <div className="inline-error">{error}</div>}<button className="primary-btn full-btn">Hyr në llogari</button></form><div className="login-note">Qasje vetëm për stafin e autorizuar.</div></div><div className="login-side"><div className="side-orb orb-one"/><div className="side-orb orb-two"/><div className="login-side-content"><div className="eyebrow light">YOURENT FLEET MANAGEMENT</div><h2>Flota nën kontroll.<br/>Biznesi në lëvizje.</h2><p>Menaxho makinat, rezervimet dhe financat në një panel të vetëm.</p><div className="side-stats"><div><CarFront/><span>Flota</span></div><div><CalendarDays/><span>Rezervime</span></div><div><BadgeEuro/><span>Financa</span></div></div></div></div></main>;
+}
+
+function SetupScreen() { return <main className="setup-wrap"><div className="setup-card"><div className="brand-mark large"><CarFront size={27}/></div><h1>Konfigurimi i YoRent</h1><p>Aplikacioni është gati, por ende nuk është lidhur me projektin Supabase.</p><ol><li>Krijo një projekt të ri në Supabase.</li><li>Ekzekuto skriptin <code>supabase/schema.sql</code> në SQL Editor.</li><li>Kopjo <code>.env.example</code> si <code>.env.local</code> dhe vendos URL + anon key.</li><li>Rinis aplikacionin me <code>npm run dev</code>.</li></ol><div className="setup-hint">Udhëzimet e plota janë te README.md brenda paketës së projektit.</div></div></main>; }
+
+function Dashboard({ data, totals, setActive }) {
+  const recent = [...data.bookings].slice(0, 5);
+  const cards = [
+    { label: 'Të ardhura të arkëtuara', value: money(totals.income), hint: `${data.payments.length} pagesa të regjistruara`, icon: Wallet, tone: 'green' },
+    { label: 'Shpenzime gjithsej', value: money(totals.expenses), hint: `${data.expenses.length} shpenzime të regjistruara`, icon: Receipt, tone: 'orange' },
+    { label: 'Diferenca', value: money(totals.profit), hint: 'Të ardhura minus shpenzime', icon: Activity, tone: 'blue' },
+    { label: 'Rezervime aktive', value: totals.activeBookings, hint: `${totals.occupied} makina në përdorim / të rezervuara`, icon: CalendarDays, tone: 'purple' },
+  ];
+  return <><div className="stats-grid">{cards.map((c) => <div className="stat-card" key={c.label}><div className="stat-top"><span>{c.label}</span><div className={`stat-icon ${c.tone}`}><c.icon size={18}/></div></div><strong>{c.value}</strong><small>{c.hint}</small></div>)}</div><div className="dashboard-grid"><section className="panel fleet-panel"><div className="panel-head"><div><h2>Gjendja e flotës</h2><p>Statusi aktual i automjeteve</p></div><button className="text-btn" onClick={() => setActive('vehicles')}>Shiko flotën <ArrowUpRight size={15}/></button></div><div className="fleet-summary"><div className="fleet-number"><strong>{data.vehicles.length}</strong><span>Makina gjithsej</span></div><div className="fleet-bars"><div className="bar-row"><span className="dot green-dot"/>Të lira <strong>{Math.max(0, totals.available)}</strong></div><div className="bar-track"><i className="green-bar" style={{ width: `${data.vehicles.length ? Math.max(0, totals.available) / data.vehicles.length * 100 : 0}%` }}/></div><div className="bar-row"><span className="dot purple-dot"/>Të rezervuara / në përdorim <strong>{totals.occupied}</strong></div><div className="bar-track"><i className="purple-bar" style={{ width: `${data.vehicles.length ? totals.occupied / data.vehicles.length * 100 : 0}%` }}/></div><div className="bar-row"><span className="dot orange-dot"/>Në servis / joaktive <strong>{data.vehicles.filter(v => v.status !== 'active').length}</strong></div><div className="bar-track"><i className="orange-bar" style={{ width: `${data.vehicles.length ? data.vehicles.filter(v => v.status !== 'active').length / data.vehicles.length * 100 : 0}%` }}/></div></div></div><div className="fleet-footer"><span><CarFront size={16}/> {data.vehicles.length} automjete të regjistruara</span><span>{data.vehicles.length ? Math.round(totals.occupied / data.vehicles.length * 100) : 0}% e flotës e angazhuar</span></div></section><section className="panel quick-panel"><div className="panel-head"><div><h2>Veprime të shpejta</h2><p>Shko direkt te një modul</p></div></div><div className="quick-actions"><button onClick={() => setActive('bookings')}><div className="quick-icon blue"><CalendarDays/></div><span><strong>Rezervimet</strong><small>Menaxho qiratë</small></span><ArrowUpRight size={16}/></button><button onClick={() => setActive('payments')}><div className="quick-icon green"><CreditCard/></div><span><strong>Pagesat</strong><small>Regjistro arkëtimet</small></span><ArrowUpRight size={16}/></button><button onClick={() => setActive('expenses')}><div className="quick-icon orange"><Receipt/></div><span><strong>Shpenzimet</strong><small>Regjistro kostot</small></span><ArrowUpRight size={16}/></button></div></section></div><section className="panel table-panel"><div className="panel-head"><div><h2>Rezervimet e fundit</h2><p>Aktiviteti i fundit i flotës</p></div><button className="text-btn" onClick={() => setActive('bookings')}>Të gjitha rezervimet <ArrowUpRight size={15}/></button></div><BookingTable bookings={recent} data={data}/></section></>;
+}
+
+function Vehicles({ data, search, setSearch, onStatus }) {
+  const rows = data.vehicles.filter(v => `${v.brand} ${v.model} ${v.plate}`.toLowerCase().includes(search.toLowerCase()));
+  return <><SearchBar value={search} onChange={setSearch} placeholder="Kërko sipas markës, modelit ose targës..."/><section className="panel table-panel"><div className="panel-head"><div><h2>Flota e automjeteve</h2><p>{data.vehicles.length} makina të regjistruara</p></div></div><div className="table-wrap"><table><thead><tr><th>Automjeti</th><th>Targa</th><th>Viti</th><th>Çmimi / ditë</th><th>Statusi</th></tr></thead><tbody>{rows.map(v => <tr key={v.id}><td><div className="vehicle-cell"><div className="mini-car"><CarFront size={18}/></div><strong>{v.brand} {v.model}</strong></div></td><td><span className="plate">{v.plate}</span></td><td>{v.year || '—'}</td><td className="amount">{money(v.daily_rate)}</td><td><select className="table-select" value={v.status} onChange={e => onStatus(v.id,e.target.value)}><option value="active">Aktive</option><option value="maintenance">Në servis</option><option value="inactive">Joaktive</option></select></td></tr>)}</tbody></table>{!rows.length && <EmptyState text="Nuk u gjet asnjë makinë. Shto makinën e parë për të nisur."/>}</div></section></>;
+}
+function Bookings({ data, search, setSearch, onStatus }) {
+  const rows = data.bookings.filter(b => `${customerName(data,b.customer_id)} ${vehicleName(data,b.vehicle_id)} ${b.status}`.toLowerCase().includes(search.toLowerCase()));
+  return <><SearchBar value={search} onChange={setSearch} placeholder="Kërko klientin, makinën ose statusin..."/><section className="panel table-panel"><div className="panel-head"><div><h2>Lista e rezervimeve</h2><p>{data.bookings.length} rezervime gjithsej</p></div></div><div className="table-wrap"><table><thead><tr><th>Klienti / makina</th><th>Marrja</th><th>Kthimi</th><th>Totali</th><th>Paguar</th><th>Mbetur</th><th>Statusi</th><th>Veprim</th></tr></thead><tbody>{rows.map(b => <tr key={b.id}><td><div className="primary-cell"><strong>{customerName(data,b.customer_id)}</strong><span>{vehicleName(data,b.vehicle_id)}</span></div></td><td>{dateLabel(b.pickup_date)}</td><td>{dateLabel(b.return_date)}</td><td className="amount">{money(b.total_price)}</td><td className="amount positive">{money(data.payments.filter(p => p.booking_id === b.id).reduce((sum,p) => sum + Number(p.amount || 0),0))}</td><td className="amount">{money(Number(b.total_price || 0) - data.payments.filter(p => p.booking_id === b.id).reduce((sum,p) => sum + Number(p.amount || 0),0))}</td><td><Status status={b.status}/></td><td>{b.status === 'reserved' && <select className="table-select" defaultValue="reserved" onChange={e => onStatus(b.id,e.target.value)}><option value="reserved">E rezervuar</option><option value="active">Aktivizo</option><option value="cancelled">Anulo</option></select>}{b.status === 'active' && <button className="small-action" onClick={() => onStatus(b.id,'completed')}>Përfundo</button>}</td></tr>)}</tbody></table>{!rows.length && <EmptyState text="Nuk ka rezervime për t'u shfaqur."/>}</div></section></>;
+}
+function Customers({ data, search, setSearch }) { const rows = data.customers.filter(c => `${c.full_name} ${c.phone} ${c.email || ''}`.toLowerCase().includes(search.toLowerCase())); return <><SearchBar value={search} onChange={setSearch} placeholder="Kërko emrin, telefonin ose email-in..."/><section className="panel table-panel"><div className="panel-head"><div><h2>Klientët</h2><p>{data.customers.length} klientë të regjistruar</p></div></div><div className="table-wrap"><table><thead><tr><th>Emri</th><th>Telefoni</th><th>Email</th><th>Rezervime</th></tr></thead><tbody>{rows.map(c => <tr key={c.id}><td><div className="customer-cell"><div className="avatar soft-avatar">{c.full_name.slice(0,1).toUpperCase()}</div><strong>{c.full_name}</strong></div></td><td>{c.phone}</td><td>{c.email || '—'}</td><td>{data.bookings.filter(b => b.customer_id === c.id).length}</td></tr>)}</tbody></table>{!rows.length && <EmptyState text="Nuk ka klientë të regjistruar."/>}</div></section></>; }
+function Payments({ data, search, setSearch }) { const rows = data.payments.filter(p => `${customerName(data, data.bookings.find(b => b.id === p.booking_id)?.customer_id)} ${p.payment_method} ${p.notes || ''}`.toLowerCase().includes(search.toLowerCase())); return <><SearchBar value={search} onChange={setSearch} placeholder="Kërko sipas klientit ose mënyrës së pagesës..."/><section className="panel table-panel"><div className="panel-head"><div><h2>Pagesat e regjistruara</h2><p>Totali i arkëtimeve: <b>{money(data.payments.reduce((s,p)=>s+Number(p.amount||0),0))}</b></p></div></div><div className="table-wrap"><table><thead><tr><th>Klienti</th><th>Data</th><th>Mënyra</th><th>Shënime</th><th>Shuma</th></tr></thead><tbody>{rows.map(p => <tr key={p.id}><td>{customerName(data,data.bookings.find(b => b.id === p.booking_id)?.customer_id)}</td><td>{dateLabel(p.payment_date)}</td><td>{p.payment_method}</td><td>{p.notes || '—'}</td><td className="amount positive">+{money(p.amount)}</td></tr>)}</tbody></table>{!rows.length && <EmptyState text="Nuk ka pagesa të regjistruara."/>}</div></section></>; }
+function Expenses({ data, search, setSearch }) { const rows = data.expenses.filter(e => `${e.category} ${e.description || ''} ${vehicleName(data,e.vehicle_id)}`.toLowerCase().includes(search.toLowerCase())); return <><SearchBar value={search} onChange={setSearch} placeholder="Kërko kategori, përshkrim ose makinë..."/><section className="panel table-panel"><div className="panel-head"><div><h2>Shpenzimet</h2><p>Totali i shpenzimeve: <b>{money(data.expenses.reduce((s,e)=>s+Number(e.amount||0),0))}</b></p></div></div><div className="table-wrap"><table><thead><tr><th>Kategoria</th><th>Automjeti</th><th>Përshkrimi</th><th>Data</th><th>Shuma</th></tr></thead><tbody>{rows.map(e => <tr key={e.id}><td><span className="category-pill">{e.category}</span></td><td>{vehicleName(data,e.vehicle_id)}</td><td>{e.description || '—'}</td><td>{dateLabel(e.expense_date)}</td><td className="amount negative">-{money(e.amount)}</td></tr>)}</tbody></table>{!rows.length && <EmptyState text="Nuk ka shpenzime të regjistruara."/>}</div></section></>; }
+
+function BookingTable({ bookings, data }) { return <div className="table-wrap"><table><thead><tr><th>Klienti</th><th>Automjeti</th><th>Periudha</th><th>Totali</th><th>Statusi</th></tr></thead><tbody>{bookings.map(b => <tr key={b.id}><td><strong>{customerName(data,b.customer_id)}</strong></td><td>{vehicleName(data,b.vehicle_id)}</td><td>{dateLabel(b.pickup_date)} – {dateLabel(b.return_date)}</td><td className="amount">{money(b.total_price)}</td><td><Status status={b.status}/></td></tr>)}</tbody></table>{!bookings.length && <EmptyState text="Ende nuk ka rezervime. Shto rezervimin e parë."/>}</div>; }
+function SearchBar({ value, onChange, placeholder }) { return <div className="search-wrap"><Search size={17}/><input value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder}/></div>; }
+function Status({ status, type }) { const labels = type === 'vehicle' ? { active: 'Aktive', maintenance: 'Në servis', inactive: 'Joaktive' } : { reserved: 'E rezervuar', active: 'Në përdorim', completed: 'Përfunduar', cancelled: 'Anuluar' }; return <span className={`status status-${status}`}>{labels[status] || status}</span>; }
+function EmptyState({ text }) { return <div className="empty-state"><div className="empty-icon"><ClipboardList size={22}/></div><p>{text}</p></div>; }
+function Modal({ title, onClose, children }) { return <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}><div className="modal"><div className="modal-head"><div><span className="eyebrow">YOURENT</span><h2>{title}</h2></div><button className="icon-btn" onClick={onClose}><X size={19}/></button></div>{children}</div></div>; }
+function Field({ label, required, children }) { return <div className="field"><label>{label}{required && <span> *</span>}</label>{children}</div>; }
+function FormError({ error }) { return error ? <div className="inline-error form-full">{error}</div> : null; }
+function FormActions({ onCancel, saving }) { return <div className="form-actions form-full"><button type="button" className="secondary-btn" onClick={onCancel}>Anulo</button><button className="primary-btn" disabled={saving}>{saving ? 'Duke ruajtur...' : 'Ruaj të dhënat'}</button></div>; }
+function customerName(data, id) { return data.customers.find(c => c.id === id)?.full_name || 'Klient i fshirë'; }
+function vehicleName(data, id) { if (!id) return '—'; const v = data.vehicles.find(x => x.id === id); return v ? `${v.brand} ${v.model}` : 'Automjet i fshirë'; }
