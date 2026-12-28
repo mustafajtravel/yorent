@@ -101,13 +101,20 @@ export default function Home() {
     setCustomerForm({ full_name: '', phone: '', email: '' }); closeModal(); await loadData(); flash('Klienti u shtua me sukses.');
   }
   async function saveBooking(e) {
-    e.preventDefault(); setSaving(true); setError('');
+    e.preventDefault(); setError('');
     const rentalDays = Math.round((new Date(bookingForm.return_date) - new Date(bookingForm.pickup_date)) / 86400000);
+    if (rentalDays < 1) { setError('Data e kthimit duhet të jetë pas datës së marrjes.'); return; }
+    if (!Number.isFinite(Number(bookingForm.total_price)) || Number(bookingForm.total_price) <= 0) { setError('Vendos një çmim total më të madh se zero.'); return; }
+    if (bookingForm.pricing_type === 'daily' && (!bookingForm.daily_rate || Number(bookingForm.daily_rate) <= 0)) { setError('Vendos çmimin ditor të rezervimit.'); return; }
+    setSaving(true);
     const payload = {
       vehicle_id: bookingForm.vehicle_id,
       customer_id: bookingForm.customer_id,
       pickup_date: bookingForm.pickup_date,
       return_date: bookingForm.return_date,
+      daily_rate: bookingForm.pricing_type === 'daily' ? Number(bookingForm.daily_rate) : null,
+      rental_days: rentalDays,
+      pricing_type: bookingForm.pricing_type,
       total_price: Number(bookingForm.total_price),
       status: bookingForm.status,
       notes: bookingForm.notes || null,
@@ -181,8 +188,8 @@ export default function Home() {
         {modal === 'booking' && <form onSubmit={saveBooking} className="form-grid">
           <Field label="Makina" required><select value={bookingForm.vehicle_id} onChange={e => setBookingForm({ ...bookingForm, vehicle_id: e.target.value })} required><option value="">Zgjidh makinën</option>{data.vehicles.filter(v => v.status === 'active').map(v => <option key={v.id} value={v.id}>{v.brand} {v.model} · {v.plate}</option>)}</select></Field>
           <Field label="Klienti" required><select value={bookingForm.customer_id} onChange={e => setBookingForm({ ...bookingForm, customer_id: e.target.value })} required><option value="">Zgjidh klientin</option>{data.customers.map(c => <option key={c.id} value={c.id}>{c.full_name} · {c.phone}</option>)}</select></Field>
-          <Field label="Data e marrjes" required><input type="date" value={bookingForm.pickup_date} onChange={e => setBookingForm({ ...bookingForm, pickup_date: e.target.value })} required/></Field>
-          <Field label="Data e kthimit" required><input type="date" min={bookingForm.pickup_date} value={bookingForm.return_date} onChange={e => setBookingForm({ ...bookingForm, return_date: e.target.value })} required/></Field>
+          <Field label="Data e marrjes" required><input type="date" value={bookingForm.pickup_date} onChange={e => { const nextDate = e.target.value; const days = Math.max(0, Math.round((new Date(bookingForm.return_date)-new Date(nextDate))/86400000)); const total = bookingForm.pricing_type === 'daily' && bookingForm.daily_rate !== '' && days > 0 ? (days * Number(bookingForm.daily_rate)).toFixed(2) : (bookingForm.pricing_type === 'daily' ? '' : bookingForm.total_price); setBookingForm({ ...bookingForm, pickup_date: nextDate, total_price: total }); }} required/></Field>
+          <Field label="Data e kthimit" required><input type="date" min={bookingForm.pickup_date} value={bookingForm.return_date} onChange={e => { const nextDate = e.target.value; const days = Math.max(0, Math.round((new Date(nextDate)-new Date(bookingForm.pickup_date))/86400000)); const total = bookingForm.pricing_type === 'daily' && bookingForm.daily_rate !== '' && days > 0 ? (days * Number(bookingForm.daily_rate)).toFixed(2) : (bookingForm.pricing_type === 'daily' ? '' : bookingForm.total_price); setBookingForm({ ...bookingForm, return_date: nextDate, total_price: total }); }} required/></Field>
           <Field label="Mënyra e çmimit" required><select value={bookingForm.pricing_type} onChange={e => setBookingForm({ ...bookingForm, pricing_type: e.target.value, daily_rate: '', total_price: '' })}><option value="daily">Çmim ditor × ditë</option><option value="total">Çmim total i negociuar</option></select></Field>
           {bookingForm.pricing_type === 'daily' ? <>
             <Field label="Çmimi ditor (€)" required><input type="number" min="0.01" step="0.01" value={bookingForm.daily_rate} onChange={e => { const days = Math.max(0, Math.round((new Date(bookingForm.return_date)-new Date(bookingForm.pickup_date))/86400000)); setBookingForm({ ...bookingForm, daily_rate: e.target.value, total_price: bookingForm.return_date && days > 0 && e.target.value !== '' ? (days * Number(e.target.value)).toFixed(2) : '' }); }} required/></Field>
