@@ -50,6 +50,7 @@ create table if not exists public.bookings (
   rental_days integer check (rental_days is null or rental_days > 0),
   total_price numeric(12,2) not null check (total_price >= 0),
   status text not null default 'reserved' check (status in ('reserved','active','completed','cancelled')),
+  status_manual_override boolean not null default false,
   notes text,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
