@@ -11,7 +11,7 @@ import { isSupabaseConfigured, supabase } from '../lib/supabase';
 const money = (value) => new Intl.NumberFormat('sq-AL', { style: 'currency', currency: 'EUR', maximumFractionDigits: 2 }).format(Number(value || 0));
 const dateLabel = (value) => value ? new Date(`${value}T00:00:00`).toLocaleDateString('sq-AL') : '—';
 const today = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
-const bookingTimestamp = (date, time = '10:00') => new Date(date + 'T' + (time || '10:00') + ':00').getTime();
+const bookingTimestamp = (date, time = '10:00') => { const normalizedTime = String(time || '10:00').slice(0, 5); return new Date(date + 'T' + normalizedTime + ':00').getTime(); };
 const rentalDaysForDates = (booking) => { const hours = (bookingTimestamp(booking.return_date, booking.return_time) - bookingTimestamp(booking.pickup_date, booking.pickup_time)) / 3600000; return Number.isFinite(hours) && hours > 0 ? Math.ceil(hours / 24) : 1; };
 const bookingStatusForDates = (booking, now = Date.now()) => now < bookingTimestamp(booking.pickup_date, booking.pickup_time) ? 'reserved' : now < bookingTimestamp(booking.return_date, booking.return_time) ? 'active' : 'completed';
 const nav = [
