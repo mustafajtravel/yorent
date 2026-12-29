@@ -148,7 +148,7 @@ export default function Home() {
     const remaining = Math.max(0, Number(booking.total_price || 0) - alreadyPaid);
     const amount = Number(paymentForm.amount);
     if (!Number.isFinite(amount) || amount <= 0) { setError('Vendos një shumë pagese më të madhe se zero.'); return; }
-    if (amount > remaining + 0.005) { setError(`Pagesa tejkalon detyrimin. Mbetur për t'u paguar: ${money(remaining)}.`); return; }
+    if (amount > remaining + 0.005) { setError(`Pagesa tejkalon detyrimin. Mbetur për pagesë: ${money(remaining)}.`); return; }
     setSaving(true);
     const { error: err } = await supabase.from('payments').insert({ ...paymentForm, amount });
     setSaving(false);
