@@ -27,6 +27,7 @@ const emptyForm = { vehicle_id: '', customer_id: '', pickup_date: today(), picku
 
 export default function Home() {
   const [session, setSession] = useState(null);
+  const [statusClock, setStatusClock] = useState(Date.now());
   const [booting, setBooting] = useState(true);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -68,15 +69,24 @@ export default function Home() {
 
   useEffect(() => { if (session) loadData(); }, [session, loadData]);
 
-  // Keep non-overridden booking statuses aligned with the rental date range.
+  // Refresh the clock regularly so reservation statuses change automatically at pickup/return time.
+  useEffect(() => {
+    const timer = setInterval(() => setStatusClock(Date.now()), 30000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // All non-cancelled bookings are automatic: reserved before pickup, active until return, completed afterwards.
   useEffect(() => {
     if (!session || !data.bookings.length) return;
-    const updates = data.bookings.filter(b => !b.status_manual_override && b.status !== 'cancelled')
-      .map(b => ({ id: b.id, status: bookingStatusForDates(b) }))
+    const updates = data.bookings.filter(b => b.status !== 'cancelled')
+      .map(b => ({ id: b.id, status: bookingStatusForDates(b, statusClock) }))
       .filter(item => data.bookings.find(b => b.id === item.id)?.status !== item.status);
     if (!updates.length) return;
     let cancelled = false;
-    Promise.all(updates.map(item => supabase.from('bookings').update({ status: item.status }).eq('id', item.id)))
+    Promise.all(updates.map(item => supabase.from('bookings').update({
+      status: item.status,
+      status_manual_override: false
+    }).eq('id', item.id)))
       .then(results => {
         if (cancelled) return;
         const failed = results.find(result => result.error);
@@ -84,7 +94,7 @@ export default function Home() {
         else loadData();
       });
     return () => { cancelled = true; };
-  }, [session, data.bookings, loadData]);
+  }, [session, data.bookings, loadData, statusClock]);
 
   const totals = useMemo(() => {
     const income = data.payments.reduce((s, p) => s + Number(p.amount || 0), 0);
@@ -157,8 +167,8 @@ export default function Home() {
       rental_days: rentalDays,
       pricing_type: bookingForm.pricing_type,
       total_price: Number(bookingForm.total_price),
-      status: bookingForm.status === 'automatic' ? bookingStatusForDates(bookingForm) : bookingForm.status,
-      status_manual_override: bookingForm.status !== 'automatic',
+      status: bookingStatusForDates(bookingForm),
+      status_manual_override: false,
       notes: bookingForm.notes || null,
     };
     const { error: err } = await supabase.from('bookings').insert(payload);
@@ -189,14 +199,13 @@ export default function Home() {
     if (err) { setError(err.message); return; }
     setPaymentForm({ booking_id: '', amount: '', payment_method: 'Cash', payment_date: today(), notes: '' }); closeModal(); await loadData(); flash('Pagesa u regjistrua.');
   }
-  async function setBookingStatus(id, status) {
+  async function setBookingStatus(id) {
     const booking = data.bookings.find(b => b.id === id);
-    const payload = status === 'automatic'
-      ? { status: bookingStatusForDates(booking), status_manual_override: false }
-      : { status, status_manual_override: true };
-    const { error: err } = await supabase.from('bookings').update(payload).eq('id', id);
+    const { error: err } = await supabase.from('bookings')
+      .update({ status: bookingStatusForDates(booking), status_manual_override: false })
+      .eq('id', id);
     if (err) { setError(err.message); return; }
-    await loadData(); flash('Statusi i rezervimit u përditësua.');
+    await loadData(); flash('Statusi automatik u rivendos.');
   }
   async function setVehicleStatus(id, status) {
     const { error: err } = await supabase.from('vehicles').update({ status }).eq('id', id);
@@ -266,7 +275,7 @@ export default function Home() {
             <Field label="Totali i llogaritur (€)"><input type="number" value={bookingForm.total_price} readOnly placeholder="Plotëso datat dhe çmimin ditor"/></Field>
           </> : <Field label="Çmimi total i marrëveshjes (€)" required><input type="number" min="0.01" step="0.01" value={bookingForm.total_price} onChange={e => setBookingForm({ ...bookingForm, total_price: e.target.value })} required/></Field>}
           {bookingForm.pricing_type === 'daily' && bookingForm.daily_rate !== '' && bookingForm.return_date && <div className="field full-field"><small>Ditë qiraje: {rentalDaysForDates(bookingForm)} · Çmimi ditor: {money(bookingForm.daily_rate)}</small></div>}
-          <Field label="Statusi"><select value={bookingForm.status} onChange={e => setBookingForm({ ...bookingForm, status: e.target.value })}><option value="automatic">Automatikisht sipas datave</option><option value="reserved">E rezervuar (manual)</option><option value="active">Në përdorim (manual)</option><option value="completed">Përfunduar (manual)</option></select></Field>
+          <div className="field full-field"><small>Statusi caktohet automatikisht sipas datës dhe orës së marrjes dhe kthimit.</small></div>
           <div className="field full-field"><label>Shënime</label><textarea rows="2" value={bookingForm.notes} onChange={e => setBookingForm({ ...bookingForm, notes: e.target.value })} placeholder="Shënime për rezervimin..."/></div>
           <FormError error={error}/><FormActions onCancel={closeModal} saving={saving}/>
         </form>}
@@ -301,7 +310,7 @@ function Vehicles({ data, search, setSearch, onStatus, onEdit, onDelete }) {
 }
 function Bookings({ data, search, setSearch, onStatus, onDelete }) {
   const rows = data.bookings.filter(b => { const customer = data.customers.find(c => c.id === b.customer_id); const vehicle = data.vehicles.find(v => v.id === b.vehicle_id); const haystack = [customer?.full_name, customer?.phone, customer?.email, vehicle?.brand, vehicle?.model, vehicle?.plate, b.status, b.pickup_date, b.return_date, b.notes, b.total_price].join(' ').toLowerCase(); return haystack.includes(search.toLowerCase().trim()); });
-  return <><SearchBar value={search} onChange={setSearch} placeholder="Kërko klientin, makinën ose statusin..."/><section className="panel table-panel"><div className="panel-head"><div><h2>Lista e rezervimeve</h2><p>{data.bookings.length} rezervime gjithsej</p></div></div><div className="table-wrap"><table><thead><tr><th>Klienti / makina</th><th>Marrja</th><th>Kthimi</th><th>Totali</th><th>Paguar</th><th>Mbetur</th><th>Statusi</th><th>Veprim</th></tr></thead><tbody>{rows.map(b => <tr key={b.id}><td><div className="primary-cell"><strong>{customerName(data,b.customer_id)}</strong><span>{vehicleName(data,b.vehicle_id)}</span></div></td><td>{dateLabel(b.pickup_date)} · {(b.pickup_time || '10:00').slice(0,5)}</td><td>{dateLabel(b.return_date)} · {(b.return_time || '10:00').slice(0,5)}</td><td className="amount">{money(b.total_price)}</td><td className="amount positive">{money(data.payments.filter(p => p.booking_id === b.id).reduce((sum,p) => sum + Number(p.amount || 0),0))}</td><td className="amount">{money(Math.max(0, Number(b.total_price || 0) - data.payments.filter(p => p.booking_id === b.id).reduce((sum,p) => sum + Number(p.amount || 0),0)))}</td><td><Status status={b.status}/></td><td><div className="row-actions"><select className="table-select" value={b.status_manual_override ? b.status : 'automatic'} onChange={e => onStatus(b.id,e.target.value)}><option value="automatic">Automatik</option><option value="reserved">E rezervuar (manual)</option><option value="active">Në përdorim (manual)</option><option value="completed">Përfunduar (manual)</option><option value="cancelled">Anulo</option></select><button className="small-action delete-action" title="Fshi rezervimin" onClick={() => onDelete(b.id)}><Trash2 size={15}/></button></div></td></tr>)}</tbody></table>{!rows.length && <EmptyState text="Nuk ka rezervime për t'u shfaqur."/>}</div></section></>;
+  return <><SearchBar value={search} onChange={setSearch} placeholder="Kërko klientin, makinën ose statusin..."/><section className="panel table-panel"><div className="panel-head"><div><h2>Lista e rezervimeve</h2><p>{data.bookings.length} rezervime gjithsej</p></div></div><div className="table-wrap"><table><thead><tr><th>Klienti / makina</th><th>Marrja</th><th>Kthimi</th><th>Totali</th><th>Paguar</th><th>Mbetur</th><th>Statusi</th><th>Veprim</th></tr></thead><tbody>{rows.map(b => <tr key={b.id}><td><div className="primary-cell"><strong>{customerName(data,b.customer_id)}</strong><span>{vehicleName(data,b.vehicle_id)}</span></div></td><td>{dateLabel(b.pickup_date)} · {(b.pickup_time || '10:00').slice(0,5)}</td><td>{dateLabel(b.return_date)} · {(b.return_time || '10:00').slice(0,5)}</td><td className="amount">{money(b.total_price)}</td><td className="amount positive">{money(data.payments.filter(p => p.booking_id === b.id).reduce((sum,p) => sum + Number(p.amount || 0),0))}</td><td className="amount">{money(Math.max(0, Number(b.total_price || 0) - data.payments.filter(p => p.booking_id === b.id).reduce((sum,p) => sum + Number(p.amount || 0),0)))}</td><td><Status status={b.status}/></td><td><div className="row-actions"><Status status={b.status}/><button className="small-action" onClick={() => onStatus(b.id)}>Rillogarit</button><button className="small-action delete-action" title="Fshi rezervimin" onClick={() => onDelete(b.id)}><Trash2 size={15}/></button></div></td></tr>)}</tbody></table>{!rows.length && <EmptyState text="Nuk ka rezervime për t'u shfaqur."/>}</div></section></>;
 }
 function Customers({ data, search, setSearch, onEdit, onDelete }) { const rows = data.customers.filter(c => `${c.full_name} ${c.phone} ${c.email || ''}`.toLowerCase().includes(search.toLowerCase())); return <><SearchBar value={search} onChange={setSearch} placeholder="Kërko emrin, telefonin ose email-in..."/><section className="panel table-panel"><div className="panel-head"><div><h2>Klientët</h2><p>{data.customers.length} klientë të regjistruar</p></div></div><div className="table-wrap"><table><thead><tr><th>Emri</th><th>Telefoni</th><th>Email</th><th>Rezervime</th><th>Veprim</th></tr></thead><tbody>{rows.map(c => <tr key={c.id}><td><div className="customer-cell"><div className="avatar soft-avatar">{c.full_name.slice(0,1).toUpperCase()}</div><strong>{c.full_name}</strong></div></td><td>{c.phone}</td><td>{c.email || '—'}</td><td>{data.bookings.filter(b => b.customer_id === c.id).length}</td><td><div className="row-actions"><button className="small-action" onClick={() => onEdit(c)}>Modifiko</button><button className="small-action delete-action" title="Fshi klientin" onClick={() => onDelete(c.id)}><Trash2 size={15}/></button></div></td></tr>)}</tbody></table>{!rows.length && <EmptyState text="Nuk ka klientë të regjistruar."/>}</div></section></>; }
 function Payments({ data, search, setSearch, onDelete }) { const rows = data.payments.filter(p => `${customerName(data, data.bookings.find(b => b.id === p.booking_id)?.customer_id)} ${p.payment_method} ${p.notes || ''}`.toLowerCase().includes(search.toLowerCase())); return <><SearchBar value={search} onChange={setSearch} placeholder="Kërko sipas klientit ose mënyrës së pagesës..."/><section className="panel table-panel"><div className="panel-head"><div><h2>Pagesat e regjistruara</h2><p>Totali i arkëtimeve: <b>{money(data.payments.reduce((s,p)=>s+Number(p.amount||0),0))}</b></p></div></div><div className="table-wrap"><table><thead><tr><th>Klienti</th><th>Data</th><th>Mënyra</th><th>Shënime</th><th>Shuma</th><th>Veprim</th></tr></thead><tbody>{rows.map(p => <tr key={p.id}><td>{customerName(data,data.bookings.find(b => b.id === p.booking_id)?.customer_id)}</td><td>{dateLabel(p.payment_date)}</td><td>{p.payment_method}</td><td>{p.notes || '—'}</td><td className="amount positive">+{money(p.amount)}</td><td><button className="small-action delete-action" title="Fshi pagesën" onClick={() => onDelete(p.id)}><Trash2 size={15}/></button></td></tr>)}</tbody></table>{!rows.length && <EmptyState text="Nuk ka pagesa të regjistruara."/>}</div></section></>; }
